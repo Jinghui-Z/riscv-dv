@@ -212,6 +212,9 @@ class riscv_loop_instr extends riscv_rand_instr_stream;
       loop_branch_target_instr[i] = riscv_instr::get_rand_instr(
           .include_category({ARITHMETIC, LOGICAL, COMPARE}),
           .exclude_instr(exclude_instr));
+      // Arithmetic targets can be RVV instructions. As in randomize_instr(),
+      // provide the per-program configuration before solving their constraints.
+      loop_branch_target_instr[i].m_cfg = cfg;
       `DV_CHECK_RANDOMIZE_WITH_FATAL(loop_branch_target_instr[i],
                                      if (has_rd) {
                                        !(rd inside {reserved_rd, cfg.reserved_regs});

@@ -302,6 +302,31 @@ class riscv_page_table_list#(satp_mode_t MODE = SV39) extends uvm_object;
     end
   endfunction
 
+  // Linker sections may place user data between kernel text, data and stack.
+  // Initialization and fault repair must agree on the exact inclusive ranges.
+  local function void kernel_ranges(output string first[$], output string last[$]);
+    for (int hart = 0; hart < cfg.num_of_harts; hart++) begin
+      first.push_back(get_label("kernel_instr_start", hart));
+      last.push_back(get_label("kernel_instr_end", hart));
+      first.push_back(get_label("kernel_stack_start", hart));
+      last.push_back(get_label("kernel_stack_end", hart));
+      if (!cfg.no_data_page) begin
+        foreach (cfg.s_mem_region[i]) begin
+          string region = get_label(cfg.s_mem_region[i].name, hart);
+          first.push_back(region);
+          last.push_back($sformatf("%s+%0d", region, cfg.s_mem_region[i].size_in_bytes - 1));
+        end
+      end
+    end
+  endfunction
+
+  local function void append_kernel_vpn(ref string instr[$], input riscv_reg_t rd,
+                                        input string symbol);
+    instr.push_back($sformatf("la x%0d, %s", rd, symbol));
+    instr.push_back($sformatf("slli x%0d, x%0d, %0d", rd, rd, XLEN - MAX_USED_VADDR_BITS));
+    instr.push_back($sformatf("srli x%0d, x%0d, %0d", rd, rd, XLEN - MAX_USED_VADDR_BITS + 12));
+  endfunction
+
   // Page fault handling routine
   // There are two types of page fault handling routine.
   // 1. For page table error injection test, fix all PTE related to the virtual address by walking
@@ -416,23 +441,24 @@ class riscv_page_table_list#(satp_mode_t MODE = SV39) extends uvm_object;
     instr.push_back($sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, pte_reg, pte_addr_reg));
     instr.push_back("j fix_kernel_leaf_pte");
 
-    // Fix kernel leaf PTE
     instr.push_back("fix_kernel_leaf_pte:");
-    // - Load the starting virtual address of the kernel space
-    instr.push_back($sformatf("la x%0d, kernel_instr_start", tmp_reg));
-    // TODO: Fix kernel instruction/data pages separatedly
-    instr.push_back($sformatf("slli x%0d, x%0d, %0d", tmp_reg, tmp_reg,
-                    XLEN - MAX_USED_VADDR_BITS));
-    instr.push_back($sformatf("srli x%0d, x%0d, %0d", tmp_reg, tmp_reg,
-                    XLEN - MAX_USED_VADDR_BITS));
-    instr.push_back($sformatf("csrr x%0d, 0x%0x # MTVAL", fault_vaddr_reg, MTVAL));
-    // - Check if the fault virtual address is in the kernel space
-    instr.push_back($sformatf("bgtu x%0d, x%0d, fix_pte_done", tmp_reg, fault_vaddr_reg));
-    // - Set the PTE.u bit to 0 for kernel space PTE
-    instr.push_back($sformatf("li x%0d, 0x%0x", tmp_reg, 'h10));
-    instr.push_back($sformatf("not x%0d, x%0d", tmp_reg, tmp_reg));
-    instr.push_back($sformatf("and x%0d, x%0d, x%0d", pte_reg, tmp_reg, pte_reg));
-    instr.push_back($sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, pte_reg, pte_addr_reg));
+    if (cfg.support_supervisor_mode) begin
+      string first[$], last[$];
+      kernel_ranges(first, last);
+      instr.push_back($sformatf("csrr x%0d, 0x%0x # MTVAL", fault_vaddr_reg, MTVAL));
+      instr.push_back($sformatf("srli x%0d, x%0d, 12", fault_vaddr_reg, fault_vaddr_reg));
+      foreach (first[i]) begin
+        append_kernel_vpn(instr, tmp_reg, first[i]);
+        instr.push_back($sformatf("bltu x%0d, x%0d, 1f", fault_vaddr_reg, tmp_reg));
+        append_kernel_vpn(instr, tmp_reg, last[i]);
+        instr.push_back($sformatf("bleu x%0d, x%0d, fix_kernel_clear_u", fault_vaddr_reg, tmp_reg));
+        instr.push_back("1:");
+      end
+      instr.push_back("j fix_pte_done");
+      instr.push_back("fix_kernel_clear_u:");
+      instr.push_back($sformatf("andi x%0d, x%0d, -17", pte_reg, pte_reg));
+      instr.push_back($sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, pte_reg, pte_addr_reg));
+    end
 
     // End of page table fault handling
     instr.push_back("fix_pte_done:");
@@ -536,92 +562,25 @@ class riscv_page_table_list#(satp_mode_t MODE = SV39) extends uvm_object;
     // Set the kernel page u bit to 0 for supervisor mode instruction/data pages
     // ---------------------------------------------------------------------------
     if (cfg.support_supervisor_mode) begin
-      instr = {instr,
-               // Process kernel instruction pages
-               $sformatf("la x%0d, kernel_instr_start", cfg.gpr[0]),
-               $sformatf("la x%0d, kernel_instr_end", cfg.gpr[1]),
-               // Get the VPN of the physical address
-               $sformatf("slli x%0d, x%0d, %0d",
-                         cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS),
-               $sformatf("srli x%0d, x%0d, %0d",
-                         cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS + 12),
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0],
-                         $clog2(XLEN/8)),
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[1], cfg.gpr[1],
-                         XLEN - MAX_USED_VADDR_BITS),
-               $sformatf("srli x%0d, x%0d, %0d", cfg.gpr[1], cfg.gpr[1],
-                         XLEN - MAX_USED_VADDR_BITS + 12),
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[1], cfg.gpr[1],
-                         $clog2(XLEN/8)),
-               // Starting from the first 4KB leaf page table
-               $sformatf("la x%0d, page_table_%0d", cfg.gpr[2], get_1st_4k_table_id()),
-               $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[0], cfg.gpr[2], cfg.gpr[0]),
-               $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[1], cfg.gpr[2], cfg.gpr[1]),
-               $sformatf("li x%0d, 0x%0x", cfg.gpr[2], ubit_mask),
-               "1:",
-               // Load the PTE from the memory
-               $sformatf("l%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
-               // Unset U bit
-               $sformatf("and x%0d, x%0d, x%0d", cfg.gpr[3], cfg.gpr[3], cfg.gpr[2]),
-               // Save PTE back to memory
-               $sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
-               // Move to the next PTE
-               $sformatf("addi x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN/8),
-               // If not the end of the kernel space, process the next PTE
-               $sformatf("ble x%0d, x%0d, 1b", cfg.gpr[0], cfg.gpr[1]),
-               // Process kernel data pages
-               $sformatf("la x%0d, kernel_data_start", cfg.gpr[0]),
-               // Get the VPN of the physical address
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0],
-                         XLEN - MAX_USED_VADDR_BITS),
-               $sformatf("srli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0],
-                         XLEN - MAX_USED_VADDR_BITS + 12),
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0],
-                         $clog2(XLEN/8)),
-               // Starting from the first 4KB leaf page table
-               $sformatf("la x%0d, page_table_%0d", cfg.gpr[2], get_1st_4k_table_id()),
-               $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[0], cfg.gpr[2], cfg.gpr[0]),
-               $sformatf("li x%0d, 0x%0x", cfg.gpr[2], ubit_mask),
-               // Assume 20 PTEs for kernel data pages
-               $sformatf("addi x%0d, x%0d, %0d", cfg.gpr[1], cfg.gpr[1], 20 * XLEN/8),
-               "2:",
-               // Load the PTE from the memory
-               $sformatf("l%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
-               // Unset U bit
-               $sformatf("and x%0d, x%0d, x%0d", cfg.gpr[3], cfg.gpr[3], cfg.gpr[2]),
-               // Save PTE back to memory
-               $sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
-               // Move to the next PTE
-               $sformatf("addi x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN/8),
-               // If not the end of the kernel space, process the next PTE
-               $sformatf("ble x%0d, x%0d, 2b", cfg.gpr[0], cfg.gpr[1]),
-               // The trap handler saves GPRs before it can repair a faulting
-               // PTE. Kernel stack pages therefore must already be S-mode
-               // accessible or a stack store recursively faults forever.
-               $sformatf("la x%0d, kernel_stack_start", cfg.gpr[0]),
-               $sformatf("la x%0d, kernel_stack_end", cfg.gpr[1]),
-               $sformatf("slli x%0d, x%0d, %0d",
-                         cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS),
-               $sformatf("srli x%0d, x%0d, %0d",
-                         cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS + 12),
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0],
-                         $clog2(XLEN/8)),
-               $sformatf("slli x%0d, x%0d, %0d",
-                         cfg.gpr[1], cfg.gpr[1], XLEN - MAX_USED_VADDR_BITS),
-               $sformatf("srli x%0d, x%0d, %0d",
-                         cfg.gpr[1], cfg.gpr[1], XLEN - MAX_USED_VADDR_BITS + 12),
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[1], cfg.gpr[1],
-                         $clog2(XLEN/8)),
-               $sformatf("la x%0d, page_table_%0d", cfg.gpr[2], get_1st_4k_table_id()),
-               $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[0], cfg.gpr[2], cfg.gpr[0]),
-               $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[1], cfg.gpr[2], cfg.gpr[1]),
-               $sformatf("li x%0d, 0x%0x", cfg.gpr[2], ubit_mask),
-               "3:",
-               $sformatf("l%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
-               $sformatf("and x%0d, x%0d, x%0d", cfg.gpr[3], cfg.gpr[3], cfg.gpr[2]),
-               $sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
-               $sformatf("addi x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN/8),
-               $sformatf("ble x%0d, x%0d, 3b", cfg.gpr[0], cfg.gpr[1])};
+      string first[$], last[$];
+      kernel_ranges(first, last);
+      foreach (first[i]) begin
+        append_kernel_vpn(instr, cfg.gpr[0], first[i]);
+        append_kernel_vpn(instr, cfg.gpr[1], last[i]);
+        instr = {instr,
+                 $sformatf("la x%0d, page_table_%0d", cfg.gpr[2], get_1st_4k_table_id()),
+                 $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], $clog2(XLEN/8)),
+                 $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[1], cfg.gpr[1], $clog2(XLEN/8)),
+                 $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[0], cfg.gpr[2], cfg.gpr[0]),
+                 $sformatf("add x%0d, x%0d, x%0d", cfg.gpr[1], cfg.gpr[2], cfg.gpr[1]),
+                 $sformatf("li x%0d, 0x%0x", cfg.gpr[2], ubit_mask),
+                 "1:",
+                 $sformatf("l%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
+                 $sformatf("and x%0d, x%0d, x%0d", cfg.gpr[3], cfg.gpr[3], cfg.gpr[2]),
+                 $sformatf("s%0s x%0d, 0(x%0d)", load_store_unit, cfg.gpr[3], cfg.gpr[0]),
+                 $sformatf("addi x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN/8),
+                 $sformatf("bleu x%0d, x%0d, 1b", cfg.gpr[0], cfg.gpr[1])};
+      end
     end
     instr = {instr, "sfence.vma"};
   endfunction

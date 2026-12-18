@@ -153,25 +153,23 @@ def run_cmd(cmd, timeout_s=3600, exit_on_error=1, check_return_code=True,
         output = ""
         killgroup(ps)
     rc = ps.returncode
-    if rc and check_return_code and rc > 0:
+    # Popen reports signal termination as -signum on POSIX.
+    if check_return_code and rc:
         logging.info(output)
-        logging.error(
-            "ERROR return code: {}/{}, cmd:{}".format(check_return_code, rc, cmd))
+        logging.error("ERROR return code: %d, cmd:%s", rc, cmd)
         if exit_on_error:
             sys.exit(RET_FAIL)
     logging.debug(output)
     return output
 
 
-def run_parallel_cmd(cmd_list, timeout_s=999, exit_on_error=0,
+def run_parallel_cmd(cmd_list, timeout_s=999, exit_on_error=1,
                      check_return_code=True, debug_cmd=None):
-    """Run a list of commands in parallel
+    """Run commands in parallel and report failure after reaping all children.
 
     Args:
       cmd_list: command list
-
-    Returns:
-      command output
+      exit_on_error: set to zero to log failures and continue
     """
     if debug_cmd:
         for cmd in cmd_list:
@@ -187,30 +185,43 @@ def run_parallel_cmd(cmd_list, timeout_s=999, exit_on_error=0,
                               start_new_session=True,
                               stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT)
-        children.append(ps)
-    for i in range(len(children)):
+        children.append((cmd, ps))
+    failed = False
+    for i, (cmd, ps) in enumerate(children):
         logging.info("Command progress: {}/{}".format(i + 1, len(children)))
-        logging.debug("Waiting for command: {}".format(cmd_list[i]))
+        logging.debug("Waiting for command: %s", cmd)
         try:
-            output = children[i].communicate(timeout=timeout_s)[0]
+            output = ps.communicate(timeout=timeout_s)[0]
         except KeyboardInterrupt:
             logging.info("\nExited Ctrl-C from user request.")
             sys.exit(130)
         except subprocess.TimeoutExpired:
+            failed = failed or check_return_code
             logging.error("Timeout[{}s]: {}".format(timeout_s, cmd))
             try:
-                os.killpg(os.getpgid(children[i].pid), signal.SIGTERM)
+                os.killpg(ps.pid, signal.SIGTERM)
             except AttributeError: #killpg not available on windows
-                children[i].kill()
-        rc = children[i].returncode
-        if rc and check_return_code and rc > 0:
+                ps.kill()
+            except ProcessLookupError:
+                pass  # Exited between the timeout and the signal.
+            try:
+                output = ps.communicate(timeout=5)[0]
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(ps.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                output = ps.communicate()[0]
+        rc = ps.returncode
+        if check_return_code and rc:
+            failed = True
             logging.info(output)
-            logging.error("ERROR return code: {}, cmd:{}".format(rc, cmd))
-            if exit_on_error:
-                sys.exit(RET_FAIL)
+            logging.error("ERROR return code: %d, cmd:%s", rc, cmd)
         # Restore stty setting otherwise the terminal may go crazy
         os.system("stty sane")
         logging.debug(output)
+    if failed and exit_on_error:
+        sys.exit(RET_FAIL)
 
 
 def run_cmd_output(cmd, debug_cmd=None):

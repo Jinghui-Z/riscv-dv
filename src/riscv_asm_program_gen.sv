@@ -278,7 +278,6 @@ class riscv_asm_program_gen extends uvm_object;
         instr_stream.push_back(".align 2");
       end
       // Kernel data pages
-      instr_stream.push_back(get_label("kernel_data_start:", hart));
       if(!cfg.no_data_page) begin
         // Data section
         gen_data_page(hart, 1'b1);
@@ -390,9 +389,26 @@ class riscv_asm_program_gen extends uvm_object;
 
   virtual function void gen_program_header();
     string str[$];
+    int unsigned text_page;
+    int unsigned data_gap_pages;
     instr_stream.push_back(".include \"user_define.h\"");
     instr_stream.push_back(".globl _start");
-    instr_stream.push_back(".section .text");
+    if (cfg.enable_random_phys_layout) begin
+      // Use the existing hart dispatcher as a fixed entry trampoline. Draw
+      // once per program and encode both draws in the assembly for relinking.
+      text_page = $urandom_range(64, 1);
+      data_gap_pages = $urandom_range(64, 1);
+      instr_stream.push_back(".globl __dv_text_page, __dv_data_gap_pages, h0_start");
+      instr_stream.push_back($sformatf(".set __dv_text_page, %0d", text_page));
+      instr_stream.push_back($sformatf(".set __dv_data_gap_pages, %0d", data_gap_pages));
+      if (cfg.virtual_addr_translation_on) begin
+        instr_stream.push_back(".globl __dv_translated_boot");
+        instr_stream.push_back(".set __dv_translated_boot, 1");
+      end
+      instr_stream.push_back(".section .dv_boot,\"ax\",@progbits");
+    end else begin
+      instr_stream.push_back(".section .text");
+    end
     if (cfg.disable_compressed_instr) begin
       instr_stream.push_back(".option norvc;");
     end
@@ -407,6 +423,7 @@ class riscv_asm_program_gen extends uvm_object;
       instr_stream.push_back($sformatf("%0d: la x%0d, h%0d_start", hart, cfg.scratch_reg, hart));
       instr_stream.push_back($sformatf("jalr x0, x%0d, 0", cfg.scratch_reg));
     end
+    if (cfg.enable_random_phys_layout) instr_stream.push_back(".section .text");
   endfunction
 
   virtual function void gen_program_end(int hart);
@@ -419,7 +436,7 @@ class riscv_asm_program_gen extends uvm_object;
 
   virtual function void gen_data_page_begin(int hart);
     instr_stream.push_back(".section .data");
-    if (cfg.restrict_dv_stores_to_data()) begin
+    if (cfg.restrict_dv_stores_to_data() || cfg.enable_random_phys_layout) begin
       // The legacy ECALL dump overwrites _start. Keep terminal bookkeeping
       // out of executable memory too, even when random data pages are off.
       instr_stream.push_back($sformatf(".balign %0d", XLEN / 8));
@@ -843,7 +860,7 @@ class riscv_asm_program_gen extends uvm_object;
   virtual function void gen_register_dump(ref string instr[$], input int hart = 0);
     string str;
     // Load base address
-    if (cfg.restrict_dv_stores_to_data()) begin
+    if (cfg.restrict_dv_stores_to_data() || cfg.enable_random_phys_layout) begin
       str = $sformatf("la x%0d, %0sregister_dump", cfg.gpr[0], hart_prefix(hart));
     end else begin
       str = $sformatf("la x%0d, _start", cfg.gpr[0]);
@@ -944,11 +961,10 @@ class riscv_asm_program_gen extends uvm_object;
     instr = {$sformatf("la x%0d, %0sinit", cfg.gpr[0], hart_prefix(hart))};
     if(cfg.virtual_addr_translation_on) begin
       // For supervisor and user mode, use virtual address instead of physical address.
-      // Virtual address starts from address 0x0, here only the lower 12 bits are kept
-      // as virtual address offset.
+      // Low VA maps to 0x80000000 + VA. Preserve the relocated page number.
       instr = {instr,
-               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - 12),
-               $sformatf("srli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - 12)};
+               $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS),
+               $sformatf("srli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS)};
     end
     mode_name = cfg.init_privileged_mode.name();
     instr.push_back($sformatf("csrw 0x%0x, x%0d", MEPC, cfg.gpr[0]));
@@ -1122,11 +1138,10 @@ class riscv_asm_program_gen extends uvm_object;
                                 cfg.gpr[0], hart_prefix(hart), tvec_name.tolower())};
       if (SATP_MODE != BARE && riscv_instr_pkg::supported_privileged_mode[i] != MACHINE_MODE) begin
         // For supervisor and user mode, use virtual address instead of physical address.
-        // Virtual address starts from address 0x0, here only the lower 20 bits are kept
-        // as virtual address offset.
+        // Low VA maps to 0x80000000 + VA. Preserve the relocated page number.
         instr = {instr,
-                 $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - 20),
-                 $sformatf("srli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - 20)};
+                 $sformatf("slli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS),
+                 $sformatf("srli x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], XLEN - MAX_USED_VADDR_BITS)};
       end
       instr = {instr, $sformatf("ori x%0d, x%0d, %0d", cfg.gpr[0], cfg.gpr[0], cfg.mtvec_mode)};
       instr = {instr, $sformatf("csrw 0x%0x, x%0d # %0s",
@@ -2063,6 +2078,37 @@ class riscv_asm_program_gen extends uvm_object;
     weight_sum++;
   endfunction
 
+  // run.py derives this list from the standalone NanHu YAML. Re-evaluate
+  // eligibility after randomizing each program, including its boot mode.
+  function void add_nanhu_directed_candidates(
+      ref string names[$], ref int unsigned weights[$], ref int unsigned weight_sum);
+    string pool, entries[$];
+    uvm_coreservice_t coreservice = uvm_coreservice_t::get();
+    uvm_factory factory = coreservice.get_factory();
+    if (!$value$plusargs("nanhu_directed_pool=%s", pool)) return;
+    if (cfg.no_load_store || cfg.no_data_page || cfg.vector_instr_only ||
+        cfg.enable_misaligned_instr || (cfg.illegal_instr_ratio != 0)) return;
+    uvm_split_string(pool, ",", entries);
+    foreach (entries[i]) begin
+      if (entries[i] == "riscv_process_switch_stream") begin
+        if (!riscv_process_switch_stream::config_supported(cfg)) continue;
+      end else begin
+        riscv_checked_stream candidate;
+        uvm_object obj = factory.create_object_by_name(entries[i], get_full_name(), "probe");
+        if ((obj == null) || !$cast(candidate, obj)) begin
+          `uvm_fatal(`gfn, $sformatf("Unknown or unchecked NanHu stream %0s", entries[i]))
+        end
+        candidate.cfg = cfg;
+        if (!candidate.automatic_candidate()) continue;
+      end
+      add_random_directed_instr_candidate(entries[i], names, weights, weight_sum);
+    end
+  endfunction
+
+  function bit main_or_sub_only(string name);
+    return (name == "riscv_process_switch_stream") || uvm_is_match("riscv_checked_*", name);
+  endfunction
+
   // Build the complete set of independently randomizable directed streams for
   // the active backend and target configuration. Helper/base streams and the
   // arbitrary-address stress stream are deliberately not automatic candidates:
@@ -2163,6 +2209,8 @@ class riscv_asm_program_gen extends uvm_object;
         "riscv_lr_sc_instr_stream", "riscv_amo_instr_stream", "riscv_cbo_instr_stream",
         "riscv_vector_load_store_instr_stream",
         "riscv_process_switch_stream",
+        "riscv_checked_forwarding_stream", "riscv_checked_redirect_stream",
+        "riscv_checked_csr_stream", "riscv_checked_vector_stream",
         "riscv_hypertest_sv48_canonical_stream",
         "riscv_hypertest_sv48_canonical_x_deny_stream"})) begin
       `uvm_fatal(`gfn, $sformatf(
@@ -2199,9 +2247,8 @@ class riscv_asm_program_gen extends uvm_object;
       // random_directed_instr_ratio knob.
       foreach (directed_instr_stream_ratio[instr_stream_name]) begin
         if (directed_instr_stream_ratio[instr_stream_name] == 0) continue;
-        // This stream temporarily owns SATP/MTVEC and enters S-mode; it can
-        // only run inside the ordinary M-mode main/subprogram sequence.
-        if ((instr_stream_name == "riscv_process_switch_stream") &&
+        // Native checks use the ordinary program stack and privilege state.
+        if (main_or_sub_only(instr_stream_name) &&
             (kernel_mode || is_debug_program)) continue;
         `ifdef DSIM
           // DSim cannot randomize the dynamic arrays used by loop streams.
@@ -2215,6 +2262,9 @@ class riscv_asm_program_gen extends uvm_object;
         get_random_directed_instr_stream_candidates(
             kernel_mode, random_stream_names, random_stream_weights,
             random_stream_weight_sum);
+        if (!kernel_mode && !is_debug_program)
+          add_nanhu_directed_candidates(random_stream_names, random_stream_weights,
+                                        random_stream_weight_sum);
       end
       if ((cfg.random_directed_instr_ratio == 0) ||
           (random_stream_weight_sum == 0)) begin
@@ -2278,7 +2328,7 @@ class riscv_asm_program_gen extends uvm_object;
       return;
     end
     foreach(directed_instr_stream_ratio[instr_stream_name]) begin
-      if ((instr_stream_name == "riscv_process_switch_stream") &&
+      if (main_or_sub_only(instr_stream_name) &&
           (kernel_mode || is_debug_program)) continue;
       instr_insert_cnt = original_instr_cnt * directed_instr_stream_ratio[instr_stream_name] / 1000;
       if(instr_insert_cnt <= min_insert_cnt) begin

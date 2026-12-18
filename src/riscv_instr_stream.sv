@@ -82,9 +82,11 @@ class riscv_instr_stream extends uvm_object;
     end
     if(idx == -1) begin
       idx = $urandom_range(0, current_instr_cnt-1);
+      // Retry only occupied slots. Stopping on an atomic block would send
+      // most late insertions back to the first free instruction.
       repeat(10) begin
-       if (instr_list[idx].atomic) break;
-       idx = $urandom_range(0, current_instr_cnt-1);
+        if (!instr_list[idx].atomic) break;
+        idx = $urandom_range(0, current_instr_cnt-1);
       end
       if (instr_list[idx].atomic) begin
         foreach (instr_list[i]) begin

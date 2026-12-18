@@ -34,6 +34,9 @@ from scripts.instr_trace_compare import *
 from scripts.hypertest_adapter import build_objects as build_hypertest_objects
 from scripts.hypertest_adapter import validate_spike as validate_hypertest_spike
 from scripts.process_switch_validation import validate_spike as validate_process_switch_spike
+from scripts.physical_layout import record_layout
+from scripts.directed_catalog import CATALOG, automatic_pool_arg, catalog_streams, directed_name
+from scripts.checked_stream_validation import validate_spike as validate_checked_spike
 
 from types import SimpleNamespace
 
@@ -466,7 +469,7 @@ def do_simulate(sim_cmd, simulator, test_list, cwd, sim_opts, seed_gen,
     sim_log_paths = []
     sim_cmd = re.sub("<out>", os.path.abspath(output_dir), sim_cmd)
     sim_cmd = re.sub("<cwd>", cwd, sim_cmd)
-    sim_cmd = re.sub("<sim_opts>", sim_opts, sim_cmd)
+    sim_cmd = re.sub("<sim_opts>", " ".join(sim_opts.splitlines()), sim_cmd)
 
     logging.info("Running RISC-V instruction generator")
     sim_seed = {}
@@ -486,6 +489,18 @@ def do_simulate(sim_cmd, simulator, test_list, cwd, sim_opts, seed_gen,
                 logging.info(
                     "Running {} with {} batches".format(test['test'],
                                                         batch_cnt))
+                # YAML literal blocks can retain newlines. Give the simulator
+                # the same plusargs the catalog sees, in one shell command.
+                gen_opts = " ".join(test.get("gen_opts", "").splitlines()).strip()
+                # Resolve the catalog once for all batches of the same test.
+                pool_arg = ""
+                if simulator == "pyflow":
+                    gen_opts = gen_opts.replace("+", "--")
+                else:
+                    try:
+                        pool_arg = automatic_pool_arg(cwd, target, sim_cmd + " " + gen_opts)
+                    except (ValueError, OSError) as exc:
+                        sys.exit("Invalid NanHu directed catalog: {}".format(exc))
                 for i in range(0, batch_cnt):
                     test_id = '{}_{}'.format(test['test'], i)
                     sim_log_path = os.path.join(
@@ -524,13 +539,7 @@ def do_simulate(sim_cmd, simulator, test_list, cwd, sim_opts, seed_gen,
                     cmd = re.sub("<seed>", str(rand_seed), cmd)
                     cmd = re.sub("<test_id>", test_id, cmd)
                     sim_seed[test_id] = str(rand_seed)
-                    if "gen_opts" in test:
-                        if simulator == "pyflow":
-                            test['gen_opts'] = re.sub("\+", "--",
-                                                      test['gen_opts'])
-                            cmd += test['gen_opts'].strip() + " "
-                        else:
-                            cmd += test['gen_opts'].strip() + " "
+                    cmd += gen_opts + " " + pool_arg
                     if simulator != "pyflow" and "+hypertest_case_file=" not in cmd:
                         # Full imported catalogs include terminal/platform tests.
                         # Default mixing uses reviewed, executed cases; explicit
@@ -622,7 +631,7 @@ def gen(test_list, argv, output_dir, cwd):
                     argv.verbose, check_return_code, argv.debug, argv.target)
 
 
-def gcc_compile(test_list, output_dir, isa, mabi, opts, debug_cmd):
+def gcc_compile(test_list, output_dir, isa, mabi, opts, debug_cmd, sim_opts=""):
     """Use riscv gcc toolchain to compile the assembly program
 
     Args:
@@ -686,6 +695,14 @@ def gcc_compile(test_list, output_dir, isa, mabi, opts, debug_cmd):
             cmd = ("{} -O binary {} {}".format(
                 get_env_var("RISCV_OBJCOPY", debug_cmd=debug_cmd), elf, binary))
             run_cmd_output(cmd.split(), debug_cmd=debug_cmd)
+            if not debug_cmd:
+                try:
+                    report = record_layout(asm, elf, binary, sim_opts + " " + test.get('gen_opts', ''))
+                except (OSError, RuntimeError) as exc:
+                    logging.error("Physical layout failed for %s: %s", elf, exc)
+                    sys.exit(RET_FAIL)
+                if report:
+                    logging.info("Verified physical layout: %s", report)
 
 
 def run_assembly(asm_test, iss_yaml, isa, priv, mabi, gcc_opts, iss_opts,
@@ -931,17 +948,40 @@ def iss_sim(test_list, output_dir, iss_list, iss_yaml, iss_opts,
                         cmd += ' '
                         cmd += test['iss_opts']
                     logging.info("Running {} sim: {}".format(iss, elf))
-                    if iss == "ovpsim":
+                    command_failure = None
+                    try:
                         run_cmd(cmd, timeout_s, debug_cmd=debug_cmd)
-                    else:
-                        run_cmd(cmd, timeout_s, debug_cmd=debug_cmd)
+                    except SystemExit as exc:
+                        # A failing self-check can terminate Spike via HTIF
+                        # before run_cmd returns. Still collect both reports
+                        # from the partial retire log. Preserve Ctrl-C/timeout.
+                        if iss != "spike" or debug_cmd or exc.code in (None, 0, 130):
+                            raise
+                        command_failure = exc
                     if iss == "spike" and not debug_cmd:
+                        validation_failed = False
                         try:
                             validate_process_switch_spike(
                                 log, elf, prefix + ".S",
                                 minimum_hits=test.get('min_process_switch_hits', 0))
-                        except RuntimeError as exc:
+                        except (OSError, ValueError, RuntimeError) as exc:
                             logging.error("Process-switch validation failed: %s", exc)
+                            validation_failed = True
+                        try:
+                            required = directed_name(test) if test.get('check_primary_stream') else None
+                            checked = validate_checked_spike(
+                                log, elf, prefix + ".S", minimum_hits=test.get('min_checked_hits', 0),
+                                required_stream=required)
+                            if checked:
+                                logging.info("Spike native checks %s, completed %s, skipped %d",
+                                             checked["status"], checked["stream_hits"],
+                                             len(checked["skipped_injections"]))
+                        except (OSError, ValueError, RuntimeError) as exc:
+                            logging.error("Directed self-check failed: %s", exc)
+                            validation_failed = True
+                        if command_failure is not None:
+                            raise command_failure
+                        if validation_failed:
                             sys.exit(RET_FAIL)
                         minimum = test.get('min_hypertest_hits', 0)
                         if strict_spike_log or minimum:
@@ -1359,6 +1399,12 @@ def main():
         c_directed_list = []
 
         if not args.co:
+            if (args.target == "nanhu_v5_1" and os.path.realpath(args.testlist) ==
+                    os.path.realpath(os.path.join(cwd, CATALOG))):
+                try:
+                    catalog_streams(read_yaml(args.testlist))
+                except (ValueError, OSError) as exc:
+                    sys.exit("Invalid NanHu directed catalog: {}".format(exc))
             process_regression_list(args.testlist, args.test, args.iterations,
                                     matched_list, cwd)
             for t in list(matched_list):
@@ -1447,7 +1493,7 @@ def main():
             # Compile the assembly program to ELF, convert to plain binary
             if args.steps == "all" or re.match(".*gcc_compile.*", args.steps):
                 gcc_compile(matched_list, output_dir, args.isa, args.mabi,
-                            args.gcc_opts, args.debug)
+                            args.gcc_opts, args.debug, args.sim_opts)
 
             # Run ISS simulation
             if args.steps == "all" or re.match(".*iss_sim.*", args.steps):

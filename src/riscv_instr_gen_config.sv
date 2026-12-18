@@ -161,6 +161,8 @@ class riscv_instr_gen_config extends uvm_object;
   bit                    no_load_store;      // No load/store instruction
   // Keep generated memory streams inside dedicated, non-code data regions.
   bit                    restrict_store_to_data;
+  // Retain the loader's entry point and relocate the body and writable pages.
+  bit                    enable_random_phys_layout = 1'b0;
   // Apply the same generator-owned store bounds while leaving imported
   // Hypertest C/ASM writes under the source case's own semantics.
   bit                    restrict_generated_store_to_data;
@@ -613,6 +615,7 @@ class riscv_instr_gen_config extends uvm_object;
     `uvm_field_int(no_branch_jump, UVM_DEFAULT)
     `uvm_field_int(no_load_store, UVM_DEFAULT)
     `uvm_field_int(restrict_store_to_data, UVM_DEFAULT)
+    `uvm_field_int(enable_random_phys_layout, UVM_DEFAULT)
     `uvm_field_int(restrict_generated_store_to_data, UVM_DEFAULT)
     `uvm_field_int(cbo_zero_block_size, UVM_DEFAULT)
     `uvm_field_int(no_csr_instr, UVM_DEFAULT)
@@ -749,6 +752,7 @@ class riscv_instr_gen_config extends uvm_object;
     get_bool_arg_value("+no_branch_jump=", no_branch_jump);
     get_bool_arg_value("+no_load_store=", no_load_store);
     get_bool_arg_value("+restrict_store_to_data=", restrict_store_to_data);
+    get_bool_arg_value("+enable_random_phys_layout=", enable_random_phys_layout);
     get_bool_arg_value("+restrict_generated_store_to_data=",
                        restrict_generated_store_to_data);
     get_int_arg_value("+cbo_zero_block_size=", cbo_zero_block_size);
@@ -764,6 +768,9 @@ class riscv_instr_gen_config extends uvm_object;
     get_bool_arg_value("+enable_sscofpmf=", enable_sscofpmf);
     get_bool_arg_value("+no_data_page=", no_data_page);
     get_bool_arg_value("+no_directed_instr=", no_directed_instr);
+    // Accept the flag alone, without treating an explicit =0 as enabled.
+    if (inst.get_arg_value("+enable_random_directed_instr", random_directed_instr_arg) &&
+        (random_directed_instr_arg == "")) enable_random_directed_instr = 1;
     get_bool_arg_value("+enable_random_directed_instr=", enable_random_directed_instr);
     // Short alias retained for testlists that prefer a compact option name.
     if (inst.get_arg_value("+random_directed_instr=", random_directed_instr_arg)) begin
@@ -1108,6 +1115,17 @@ class riscv_instr_gen_config extends uvm_object;
   virtual function void check_setting();
     bit support_64b;
     bit support_128b;
+    // S/U startup uses the first two 2 MiB ranges of level-0 leaf PTEs.
+    // Reject fault injection into the mappings required to reach init.
+    if (enable_random_phys_layout &&
+        ((XLEN != 64) || (NUM_HARTS != 1) || (num_of_harts != 1) ||
+         (enable_page_table_exception != 0) || mstatus_mprv || set_mstatus_mprv ||
+         bare_program_mode ||
+         support_pmp || no_data_page || (mem_region.size() == 0) ||
+         !(SATP_MODE inside {SV39, SV48}))) begin
+      `uvm_fatal(`gfn,
+        "+enable_random_phys_layout requires RV64 Sv39/Sv48, one hart, MPRV=0, data pages, no bare_program, PMP or page-table exception injection")
+    end
     if (restrict_dv_stores_to_data()) begin
       if (enable_misaligned_instr || (illegal_instr_ratio != 0)) begin
         `uvm_fatal(`gfn,

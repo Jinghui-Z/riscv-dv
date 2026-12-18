@@ -71,16 +71,18 @@ class riscv_data_page_gen extends uvm_object;
                                 mem_region_setting[i].name,
                                 mem_region_setting[i].size_in_bytes,
                                 mem_region_setting[i].xwr), UVM_LOW)
-      if (cfg.restrict_dv_stores_to_data()) begin
+      if (cfg.restrict_dv_stores_to_data() || cfg.enable_random_phys_layout) begin
         // All random write targets have a dedicated input-section namespace.
         // Page alignment also contains cache-block writes and avoids sharing
         // a translation page with executable instructions.
         string data_label;
         data_label = amo ? mem_region_setting[i].name :
                           {hart_prefix(hart_id), mem_region_setting[i].name};
-        data_page_str.push_back($sformatf("%0s .dv_store_data.%0s,\"aw\",@progbits;",
-            cfg.use_push_data_section ? ".pushsection" : ".section", data_label));
+        data_page_str.push_back($sformatf("%0s .dv_store_data.%0s%0s,\"aw\",@progbits;",
+            cfg.use_push_data_section ? ".pushsection" : ".section",
+            cfg.enable_random_phys_layout ? "random." : "", data_label));
         data_page_str.push_back(".balign 4096");
+        if (is_kernel && i == 0) data_page_str.push_back(get_label("kernel_data_start:", hart_id));
         data_page_str.push_back({data_label, ":"});
       end else if (amo) begin
         if (cfg.use_push_data_section) begin
@@ -98,6 +100,10 @@ class riscv_data_page_gen extends uvm_object;
         end else begin
           data_page_str.push_back($sformatf(".section .%0s,\"aw\",@progbits;",
                                             {hart_prefix(hart_id), mem_region_setting[i].name}));
+        end
+        if (is_kernel) begin
+          data_page_str.push_back(".balign 4096");
+          if (i == 0) data_page_str.push_back(get_label("kernel_data_start:", hart_id));
         end
         data_page_str.push_back($sformatf("%0s:",
                                           {hart_prefix(hart_id), mem_region_setting[i].name}));

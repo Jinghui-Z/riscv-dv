@@ -254,6 +254,15 @@ class riscv_process_switch_stream extends riscv_directed_instr_stream;
     emit({"j ", sym({"code_", task_name})});
   endfunction
 
+  static function bit config_supported(riscv_instr_gen_config cfg);
+    return (XLEN == 64) && (SATP_MODE inside {SV39, SV48}) &&
+           (SUPERVISOR_MODE inside {supported_privileged_mode}) &&
+           (cfg.init_privileged_mode == MACHINE_MODE) && !cfg.enable_random_boot_mode &&
+           !cfg.bare_program_mode && (cfg.num_of_harts == 1) && !cfg.mstatus_mprv &&
+           !cfg.set_mstatus_mprv && !cfg.pmp_cfg.enable_random_pmp_exception &&
+           !cfg.enable_interrupt && !cfg.enable_nanhu_nmi_handler;
+  endfunction
+
   function void post_randomize();
     riscv_process_switch_asm_instr block_instr;
     riscv_instr_stream base_stream;
@@ -264,13 +273,7 @@ class riscv_process_switch_stream extends riscv_directed_instr_stream;
     string pages[$] = '{"data_a", "data_b", "data_recycled", "global_old", "global_new"};
     int a_count = 0;
     int b_count = 0;
-    if ((XLEN != 64) || !(SATP_MODE inside {SV39, SV48}) ||
-        !(SUPERVISOR_MODE inside {supported_privileged_mode}) ||
-        (cfg.init_privileged_mode != MACHINE_MODE) || cfg.enable_random_boot_mode ||
-        kernel_mode ||
-        cfg.bare_program_mode || (cfg.num_of_harts != 1) || cfg.mstatus_mprv ||
-        cfg.set_mstatus_mprv || cfg.pmp_cfg.enable_random_pmp_exception ||
-        cfg.enable_interrupt || cfg.enable_nanhu_nmi_handler) begin
+    if (kernel_mode || !config_supported(cfg)) begin
       `uvm_fatal(`gfn, "Process switch stream requires RV64 Sv39/Sv48 single-hart fixed M boot with S-mode, MPRV=0 and no async/PMP exception injection")
     end
     base_stream = this;
@@ -426,7 +429,8 @@ class riscv_process_switch_stream extends riscv_directed_instr_stream;
     emit("li gp, 3");
     emit("lla x5, tohost");
     emit("sd gp, 0(x5)");
-    emit(".word 0 # strict Spike checking rejects a self-check failure");
+    emit("li a0, 1");
+    emit(".word 0x0005006b # nonzero LinkNan XSTrap on failure");
     emit({"j ", sym("fail")});
     emit({sym("restore"), ":"});
     foreach (csrs[i]) begin
