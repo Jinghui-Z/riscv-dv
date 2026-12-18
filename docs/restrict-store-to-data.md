@@ -40,17 +40,23 @@ AMO、LR/SC 使用 `amo_region`，完整访问必须落在共享数据区内。V
 限制模式同时排除 `SEW > LMUL * ELEN` 的 fractional-LMUL 配置，避免恢复出
 `vill` 状态。target、DUT 与 ISS 的 VLEN/ELEN 必须一致，尤其是整寄存器访问。
 
-随机数据区生成到 `.dv_store_data.<label>` 输入段，每个区域按 4 KiB 对齐。
+随机数据区生成到 `.dv_store_data.<label>` 输入段。启用
+[物理地址随机化](physical-layout.md)时使用 `.dv_store_data.random.<label>`，
+每个普通访存数据区按 4 KiB 对齐。
 默认 `scripts/link.ld` 将这些段收集到独立的 `.dv_store_data` 输出段，提供
 `__dv_store_data_start`/`__dv_store_data_end`，与程序代码分离。
 
 原有 ECALL 收尾会把 32 个 GPR 写到 `_start`，这也是一个实际写代码的路径。
 开启限制后，结果改存到 `.data` 中每个 hart 独立的 `<hart_prefix>register_dump`
 缓冲区（PyFlow 标签为 `__dv_register_dump_<hart>`）。若 testbench 通过读取
-`_start` 获取最终 GPR，需要改为读取 ELF 中的这个符号；关闭选项保持原约定。
+`_start` 获取最终 GPR，需要改为读取 ELF 中的这个符号。SV 后端仅启用
+`+enable_random_phys_layout=1` 时也会使用独立的寄存器转储区。
 
 受限制的 directed 类型包括 loop、JAL、数值边界、普通/单条/压力/hazard/
 多页/shared-memory load-store、AMO/LRSC、CBO 和 Vector 1.0 memory stream。
+[NanHu 定向表](nanhu-directed.md)中的四种自检流和进程切换同样允许使用严格
+限制。前四种自检流按需要使用 `.dv_store_data.checked` 中的私有空间，
+外围 GPR 由独立栈帧保存。
 显式列表和自动随机候选都检查实例的实际类型，并启用运行时寄存器保护。
 `riscv_load_store_rand_addr_instr_stream`、legacy vector AMO 和未经检查的自定义
 stream/工厂替换类型会报 `UVM_FATAL`，不会被静默放行。

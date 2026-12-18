@@ -2,10 +2,13 @@
 
 `yaml/big_random_feature_matrix.yaml` 中的
 `nanhu_big_random_irq_nmi_forward_progress` 是封闭验证服务器的注入模板。
-每个用例配置 1,000 条基础随机指令，默认脚本生成 700 个不同 seed 的用例。
+每个用例配置 5,000 条基础随机指令，默认脚本生成 1,000 个不同 seed 的用例。
 定向指令流和初始化代码会增加最终汇编指令数；可通过
 `ITERATIONS=10` 缩小批量，修改 YAML 的 `+instr_cnt` 增加单例长度。
 模板保留普通分支、随机 directed stream、随机访存和 store 数据区限制。
+[物理地址随机化](physical-layout.md)保持入口不变，`main` 和 `test_done`
+地址应按每个 ELF 的符号获取。当前[原生自检流](nanhu-directed.md)和进程切换
+需要没有异步中断的环境，自动抽样时会从本模板中过滤掉。
 为了使中断返回路径可控，它固定单 hart、M-mode boot 和 DIRECT `mtvec`；
 关闭 Hypertest、随机 boot、随机 CSR、timer IRQ 和嵌套中断。
 NanHu V5.1 target 未声明 PMP，故不打开 PMP 异常注入。

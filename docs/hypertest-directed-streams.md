@@ -39,6 +39,10 @@ Zvbb 用例还要求 target 支持 RVV/ZVBB，参见 `hypertest_random_testlist.
 `+enable_random_directed_instr` 的开关或普通 `directed_instr_N` 白名单影响。
 两种随机注入可以同时开启，也可以只开启 hypertest。
 
+[NanHu 原生随机自检流](nanhu-directed.md)从 Hypertest 提取部分检查场景，
+走普通 `+enable_random_directed_instr=1` 路径。新增的原生流不计入此处的
+Hypertest 独立池，命中次数与 `min_hypertest_hits` 分开统计。
+
 候选优先级为 `hypertest_case_names`、显式 `hypertest_case_file`、runner 提供的
 默认文件。候选文件只放函数名，每行一个，不放注释。完整池在 `case_names.txt`；
 `case_names_active.txt` 为原仓库 active 的 944 项，active 不表示可安全混入 DV。

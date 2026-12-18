@@ -8,6 +8,10 @@
 - [`docs/NanHu-V5.1-riscv-dv-gap-analysis.md`](NanHu-V5.1-riscv-dv-gap-analysis.md)：规格覆盖范围、实现边界和已知风险。
 - [`docs/random-generation-features.md`](random-generation-features.md)：随机 directed stream、随机 boot mode 和 PMP 权限异常注入说明。
 
+要执行带独立结果检查的定向用例，请使用 [yaml/nanhu_directed.yaml](../yaml/nanhu_directed.yaml)。
+[原生随机定向流与自检](nanhu-directed.md)列出每项来源、用例名、单项和混合生成命令，
+以及新增场景的接入流程。此表与默认 target 的 smoke testlist 分开维护。
+
 文中的命令均从 riscv-dv 仓库根目录执行。
 
 ## 1. 运行范围
@@ -354,10 +358,17 @@ Spike 不一定建模实际 NanHu/SoC 的 MMIO responder、PLIC 路由和设备�
 | `asm_test/<test>_<idx>.o` | 链接后的 ELF，虽然后缀为 `.o`。 |
 | `asm_test/<test>_<idx>.bin` | 供下游 memory loader 使用的裸二进制；文件本身不携带加载地址。 |
 | `spike_sim/<test>_<idx>.log` | Spike commit trace 和预检查日志；每个非 `no_iss` ELF 对应一份。 |
+| `asm_test/*.phys-layout.json` | 开启物理地址随机化时记录的代码、数据和镜像地址。 |
+| `spike_sim/*.checked-validation.json` | 原生自检流的执行次数、跳过情况和失败信息。 |
+| `spike_sim/*.process-switch-validation.json` | 进程切换的执行次数和各场景命中。 |
+| `spike_sim/*.hypertest-validation.json` | Hypertest 注入实例的执行和自检结果。 |
 | `vcs_simv`、`vcs_simv.csrc/` | VCS 可执行文件和编译目录。 |
 
 默认 [`scripts/link.ld`](../scripts/link.ld) 将 `.text` 放在 `0x80000000`，入口
-符号为 `_start`。下游加载 `.bin` 时必须以 `0x80000000` 为基址，并让复位/启动
+符号为 `_start`。启用[代码和数据物理地址随机化](physical-layout.md)后，
+`_start` 留在 `0x80000000` 的 `.dv_boot` 段，`.text` 和数据段位置随程序变化。
+S/U 模式的普通程序沿用低 VA 映射，分析提交 PC 时用 `VA = PA - 0x80000000`。
+下游加载 `.bin` 时必须以 `0x80000000` 为基址，并让复位/启动
 流程进入 `_start`；若 NanHu 地址图不匹配，应同步调整链接脚本和 testbench
 loader，不能只把无地址信息的 `.bin` 放入任意 RAM。
 

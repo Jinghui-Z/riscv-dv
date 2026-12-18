@@ -55,7 +55,7 @@
 
 | 参数 | 含义 |
 | --- | --- |
-| `+directed_instr_0=riscv_process_switch_stream,N` | 用现有 directed-stream 接口插入场景；N 是每 1000 条基础指令的密度 |
+| `+directed_instr_0=riscv_process_switch_stream,N` | 普通模式的 N 是每千条基础指令的密度，随机模式显式候选的 N 是权重 |
 | YAML `min_process_switch_hits` | Spike 必须完整执行的最少注入数；模板为 1 |
 
 例如 `+instr_cnt=1000 +directed_instr_0=riscv_process_switch_stream,2`
@@ -63,7 +63,10 @@
 不需要单独的 `enable_random_process_switch`、`random_process_switch_ratio`
 或 `process_switch_rounds` 开关。每次插入固定执行两个 A→B→A 往返，
 并覆盖所有列出的关键 corner；随机的是插入位置和外围随机指令。
-如需关闭场景，移除相应的 `+directed_instr_N` 条目。
+[NanHu 定向表](../yaml/nanhu_directed.yaml)中的 `nanhu_directed_process_switch`
+将它列为独立用例。无显式列表的大随机运行也会自动将它纳入满足条件的主程序或
+普通子程序候选。要在某次运行中排除该类，可显式列出其他需要的流，或同时关闭
+自动抽样并移除显式进程切换条目。
 
 可以同时使用 `+directed_instr_1=riscv_int_numeric_corner_stream,4`
 等普通定向流。`+enable_random_directed_instr=1` 是原有的加权候选模式：
@@ -94,8 +97,11 @@ python3 run.py --target nanhu_v5_1 \
 ```
 
 随机混合版本选择 `nanhu_process_switch_branch_mix`；
-大随机矩阵选择 `yaml/big_random_feature_matrix.yaml` 中的
-`nanhu_big_random_process_switch`。不配置该 directed 条目的对照回归为
+在 `yaml/big_random_feature_matrix.yaml` 中选择
+`nanhu_big_random_process_switch` 可指定插入进程切换，选择
+`nanhu_big_random_checked` 时只将它加入自动候选，未要求该类必达。
+这两个大随机入口和 `nanhu_directed_process_switch` 都启用了
+[物理地址随机化](physical-layout.md)。原专用表中的对照回归为
 `nanhu_process_switch_disabled`。批量生成时将单 seed 改为
 `--start_seed 20261124 --iterations 10 --batch_size 1`，preflight 和
 `run.py` 保持一致。
@@ -106,13 +112,15 @@ runner 的 `scripts/process_switch_validation.py` 根据 ELF 符号与 Spike
 真实提交 PC 验证 begin/pass、场景到达及最终 tohost=1。进入场景却未完成、
 进入失败出口、非成功 tohost 或完成数不足均判失败。报告输出为
 `spike_sim/*.process-switch-validation.json`；开启分支后被跳过的注入
-单独记录，不能算覆盖。
+单独记录，不能算覆盖。自检失败路径写 `tohost=3`，随后设置 `a0=1` 并执行
+LinkNan 的 XSTrap 结束字。
 
 GNU/Spike 用来验证用例路径和自检；DUT 的 TLB/PTW/IFU、精确异常和上下文
 实现是否正确还应将同一 `.bin` 送入 RTL+Difftest。裸 bin 入口/加载地址为
 `0x80000000`，不要从文件后缀推断加载地址。
 
-2026-11-24 当前 `+directed_instr_N` 配置的验证结果（均执行完整
+以下是 2026-11-24 至 11-26 的历史验证记录，早于自动入池及地址随机化改动
+（均执行完整
 generator → GNU → Spike，显式 `--iss spike`）：
 
 | 配置 | seed / 用例 | 结果 |
@@ -125,7 +133,7 @@ generator → GNU → Spike，显式 `--iss spike`）：
 | 邻近 rv64gc | 无注入对照，20261124 | 1/1 通过，汇编无进程切换注入 |
 | Python 运行证据/runner 回归 | 17 项新 validator 测试 + 4 项 runner 测试 | 21/21 通过 |
 
-当前启用版本产物分别位于
+当时的产物分别位于
 `out/process_switch_directed_sv39_seed20261124/` 和
 `out/process_switch_directed_sv48_seed20261124/`，密度 3 的额外回归位于
 `out/process_switch_directed_ratio3_seed20261125/`，大随机矩阵产物位于
@@ -135,5 +143,4 @@ corner 标记并完成返回 PC、寄存器/CSR、数据及精确异常检查，
 `out/process_switch_directed_sv39_seed20261124/`、
 `out/process_switch_directed_rv64gc_disabled_seed20261124/`。
 
-本次未完成 RTL 回归；先前会话使用的 20261029 release 路径现已不存在。
-以上结果不能替代当前 release 上的 DUT 检查。
+以上记录不含 RTL 回归结果。

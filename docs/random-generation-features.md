@@ -1,8 +1,9 @@
 # riscv-dv 随机生成增强功能说明
 
-本文说明本仓库新增的三项 opt-in 功能：随机 directed instruction stream、随机
-boot mode，以及 PMP 随机权限异常注入。三项功能默认均关闭，因此不带新选项的
-现有 testlist 保持原有行为。
+本文说明随机定向流、随机启动模式、物理地址随机化和 PMP 权限异常注入。
+这些开关默认关闭。NanHu 的[原生定向用例表](../yaml/nanhu_directed.yaml)
+同时供独立执行和自动随机抽样使用。场景来源、加入新用例的方法与 Spike 检查见
+[原生随机定向流与自检](nanhu-directed.md)。
 
 限制随机/定向 stream 写入代码段的 `+restrict_store_to_data=1` 选项见
 [store 地址限制说明](restrict-store-to-data.md)。它可以与随机 directed 注入组合使用。
@@ -27,6 +28,7 @@ NanHu 封闭服务器的 MEI/NMI 随机注入模板与 handler 配置见
 | --- | --- | --- | --- |
 | 随机 directed stream | `+enable_random_directed_instr=1` | `+random_directed_instr=1` | 关闭 |
 | directed stream 总密度 | `+random_directed_instr_ratio=N` | 无 | `4/1000` |
+| [代码与数据物理地址随机化](physical-layout.md) | `+enable_random_phys_layout=1` | 无 | 关闭 |
 | 随机 boot mode | `+enable_random_boot_mode=1` | `+random_boot_mode=1` | 关闭 |
 | PMP 权限异常注入 | `+enable_random_pmp_exception=1` | `+pmp_exception_inject=1` | 关闭 |
 
@@ -48,7 +50,7 @@ gen_opts: >
 
 生成器会从当前后端、ISA、扩展开关和数据区配置共同支持的全部自动候选中等权
 随机选择。每个 main program、sub-program 和 kernel program 都会按自身指令数
-计算插入数量；main program 至少插入一个。日志中的
+计算插入数量。总密度大于零且有合格候选时，main program 至少插入一个。日志中的
 `Random directed instruction candidates:` 会列出本次调用的实际候选集合。
 
 SystemVerilog 后端的自动候选如下：
@@ -63,6 +65,13 @@ SystemVerilog 后端的自动候选如下：
 | 上述 load/store 条件，且开启 Vector | `riscv_vector_load_store_instr_stream` |
 | 上述 load/store 条件，开启旧版 Vector、关闭 Vector 1.0，且支持 A | `riscv_vector_amo_instr_stream` |
 | 未设置 `no_load_store`，AMO 数据区存在，且 `RV32A` 生效 | `riscv_load_store_shared_mem_stream`、`riscv_lr_sc_instr_stream`、`riscv_amo_instr_stream` |
+
+对于 `nanhu_v5_1`，`run.py` 还会从 `yaml/nanhu_directed.yaml` 提取启用的
+定向流并按类名去重。SV 在每个主程序和普通子程序中按当前配置追加合格的
+forwarding、redirect、CSR、向量自检和进程切换候选。进程切换要求固定 M
+启动。其他四类要求本次为 M 模式并且没有异步中断，具体条件见
+[候选选择规则](nanhu-directed.md#大随机如何选择场景)。独立定向 YAML 的
+`gen_opts` 不会被复制进大随机模板，`nanhu_big_random_checked` 已配置相应开关。
 
 DSim 因动态数组随机化限制不会自动加入 `riscv_loop_instr`。kernel program 使用
 `s_mem_region` 判断数据页，其余程序使用 `mem_region`。所有自动候选的默认权重
@@ -142,6 +151,13 @@ SV 和 PyFlow 均支持此开关。PyFlow 尚未实现页表生成，因此其 S
 预定义 target 向 Spike 配置 `--priv=msu`，避免随机选到的 lower privilege mode
 被 ISS 参数错误拒绝。
 
+NanHu 的 `nanhu_big_random_boot_directed` 同时启用 M/S/U 抽样和
+[代码、数据物理地址随机化](physical-layout.md)。S/U 模式下，低虚拟地址
+沿用 `PA = 0x80000000 + VA` 的映射，链接器要求 `_end <= 0x80400000`。
+物理地址随机化不支持同时开启 `+enable_page_table_exception=1`。
+启用页表时，初始化和缺页修复均按内核代码、内核栈及各个 S 模式数据区的实际
+符号范围处理 PTE 的 U 位。用户数据区可以排在这些区域之间。
+
 ## 4. PMP 随机权限异常注入
 
 ```yaml
@@ -177,6 +193,8 @@ access fault，在第一块用户数据区上构造一个缺失相应权限的 P
 | --- | --- | --- |
 | SV 配置 | `src/riscv_instr_gen_config.sv` | 解析随机 directed/boot 开关、维护默认 M-mode 和显式 boot 优先级 |
 | SV directed | `src/riscv_asm_program_gen.sv`、`src/riscv_instr_stream.sv`、`src/riscv_loop_instr.sv`、`src/riscv_directed_instr_lib.sv` | 自动候选过滤、加权选择、插入、运行时寄存器保护 |
+| 原生定向流 | `yaml/nanhu_directed.yaml`、`scripts/directed_catalog.py`、`src/riscv_checked*_lib.sv`、`scripts/checked_stream_validation.py` | 自动候选、随机自检及实际执行证据 |
+| 物理地址 | `src/riscv_asm_program_gen.sv`、`src/riscv_data_page_gen.sv`、`scripts/link.ld`、`scripts/physical_layout.py` | 固定启动入口、代码段和数据区的随机布局、ELF 与裸镜像一致性 |
 | SV PMP | `src/riscv_pmp_cfg.sv`、`src/riscv_asm_program_gen.sv`、`src/riscv_instr_pkg.sv` | fault layout、访问与恢复、RV64 PMP CSR 映射、trap stack 对齐 |
 | PyFlow 配置 | `pygen/pygen_src/riscv_instr_gen_config.py` | 随机 directed/boot 参数、每 iteration boot 选择、CSR 权限集刷新 |
 | PyFlow directed | `pygen/pygen_src/riscv_asm_program_gen.py`、`pygen/pygen_src/riscv_utils.py`、`pygen/pygen_src/riscv_instr_stream.py`、`pygen/pygen_src/riscv_loop_instr.py`、`pygen/pygen_src/riscv_directed_instr_lib.py`、`pygen/pygen_src/riscv_load_store_instr_lib.py` | factory/安全候选、随机插入、失败候选降级、loop/JAL 保护、逐地址 load/store 候选过滤 |
@@ -212,9 +230,9 @@ python3 run.py \
   --output out/<new-output>
 ```
 
-用于验证“无显式候选”的 testlist 项只能包含
-`+enable_random_directed_instr=1` 和可选的 `+random_directed_instr_ratio=N`，不能
-包含 `directed_instr_N`/`stream_name_N`。验收时检查：
+验证自动候选时打开 `+enable_random_directed_instr=1`，可用
+`+random_directed_instr_ratio=N` 调节密度。省略 `directed_instr_N` 和
+`stream_name_N`。验收时检查以下各项。
 
 - generator log 有 `TEST PASSED`，且 UVM warning/error/fatal 均为 0；
 - 候选日志不再只有 `riscv_loop_instr`，汇编中存在实际选中的 directed stream；
@@ -225,7 +243,7 @@ Spike 通过只证明该 ELF 在参考 ISS 上完成预检查，不代表 NanHu 
 用例。PMP 功能也必须在声明 `support_pmp=1` 的 target 上验证，不能用 NanHu
 target 绕过能力检查。
 
-## 7. 本次验证记录
+## 7. 历史验证记录（2026-09-04）
 
 以下结果使用 2026-09-04 工作树和指定 Spike 完成，output 目录均为新建：
 
