@@ -11,6 +11,35 @@
 # Hypertest pools below are explicit paths relative to the riscv-dv repo root.
 # With restrict_store_to_data=1, keep only store-safe native cases in the pool.
 
+# No explicit directed_instr_N here. run.py reads eligible standalone
+# entries from yaml/nanhu_directed.yaml, preserving the standard SV pool.
+- test: nanhu_big_random_checked
+  description: >
+    10k base instructions plus checked native streams and ordinary random
+    branches. Requires at least one completed native check per Spike run.
+    Single M-mode hart with no external IRQ/NMI, Sv39 or Sv48.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 1
+  gen_opts: >
+    +instr_cnt=10000
+    +num_of_sub_program=0
+    +boot_mode=m
+    +enable_floating_point=1
+    +enable_vector_extension=1
+    +use_vector_1_0=1
+    +enable_zvlsseg=0
+    +no_csr_instr=1
+    +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +no_branch_jump=0
+    +enable_random_directed_instr=1
+    +random_directed_instr_ratio=8
+    +enable_random_phys_layout=1
+    +restrict_store_to_data=1
+  gcc_opts: >
+    -march=rv64imafdcv_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zcb_zicond_zimop_zcmop_zicbom_zicbop_zicboz_zknd_zkne_zknh_zksed_zksh_zvbb_zicsr_zifencei
+    -mabi=lp64d
+
 - test: nanhu_big_random_process_switch
   description: >
     One thousand base instructions mixed with native two-process context
@@ -24,6 +53,7 @@
     +num_of_sub_program=0
     +boot_mode=m
     +enable_random_boot_mode=0
+    +enable_random_phys_layout=1
     +enable_interrupt=0
     +enable_nanhu_nmi_handler=0
     +enable_floating_point=1
@@ -55,6 +85,7 @@
     +enable_random_directed_instr=1
     +random_directed_instr_ratio=20
     +enable_random_boot_mode=1
+    +enable_random_phys_layout=1
     +restrict_store_to_data=1
   gcc_opts: >
     -march=rv64imafdcv_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zcb_zicond_zimop_zcmop_zicbom_zicbop_zicboz_zknd_zkne_zknh_zksed_zksh_zvbb_zicsr_zifencei
@@ -69,7 +100,7 @@
 # policy intentionally skips the interrupted 16/32-bit instruction.
 - test: nanhu_big_random_irq_nmi_forward_progress
   description: >
-    Approximately 1k base M-mode random instructions with ordinary branches and
+    Approximately 5k base M-mode random instructions with ordinary branches and
     random directed streams. Enables M external interrupts and LinkNan Smrnmi
     NMI_31/NMI_43 handling at direct MTVEC. MIE/MEIE and runtime state are
     initialized before NMIE is enabled; the server must clear MEI before
@@ -82,6 +113,7 @@
     +num_of_sub_program=0
     +boot_mode=m
     +enable_random_boot_mode=0
+    +enable_random_phys_layout=1
     +no_delegation=1
     +enable_interrupt=1
     +randomize_csr=0
@@ -121,6 +153,7 @@
     +instr_cnt=10000
     +num_of_sub_program=0
     +boot_mode=m
+    +enable_random_phys_layout=1
     +enable_floating_point=1
     +no_csr_instr=1
     +no_ebreak=1
@@ -145,7 +178,7 @@
 # below, but most of its source cases lack integrated Spike evidence.
 - test: nanhu_big_random_hypertest_branch_mix_reviewed
   description: >
-    Approximately 10k base instructions with ordinary random branches,
+    Approximately 1.5k base instructions with ordinary random branches,
     bounded directed streams and random Hypertest injections selected from
     the reviewed six-case pool. Fixed M boot and Sv48 are required.
   iterations: 1
@@ -155,6 +188,7 @@
     +instr_cnt=1500
     +num_of_sub_program=0
     +boot_mode=m
+    +enable_random_phys_layout=1
     +enable_floating_point=1
     +no_csr_instr=1
     +no_ebreak=1
@@ -191,6 +225,7 @@
     +instr_cnt=10000
     +num_of_sub_program=0
     +boot_mode=m
+    +enable_random_phys_layout=1
     +enable_floating_point=1
     +no_csr_instr=1
     +no_ebreak=1
@@ -227,6 +262,7 @@
     +instr_cnt=10000
     +num_of_sub_program=0
     +boot_mode=m
+    +enable_random_phys_layout=1
     +enable_floating_point=1
     +no_csr_instr=1
     +no_ebreak=1

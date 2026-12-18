@@ -1,0 +1,71 @@
+# Standalone native tests and automatic NanHu random candidates.
+# Each enabled entry owns one +directed_instr_0. Copy an entry for each new
+# checked stream. Keep gen_opts as a scalar understood by run.py and preflight.
+# The suite runs in either Sv39 or Sv48. No external IRQ/NMI injection.
+
+- test: nanhu_directed_forwarding
+  description: Overlapping SW/SH/SB, youngest-byte merge, signed and unsigned loads and guards.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_checked_forwarding_stream,2
+  gcc_opts: &nanhu_gcc >-
+    -march=rv64imafdcv_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zcb_zicond_zimop_zcmop_zicbom_zicbop_zicboz_zknd_zkne_zknh_zksed_zksh_zvbb_zicsr_zifencei
+    -mabi=lp64d
+
+- test: nanhu_directed_redirect
+  description: Train and reverse one branch, checking the register and memory markers.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_checked_redirect_stream,2
+  gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_csr
+  description: Back-to-back MSCRATCH RMW operations and zero-mask behavior.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_checked_csr_stream,2
+  gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_vector
+  description: V0-masked load and store with random SEW, VL, VSTART, TU and MU.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +enable_vector_extension=1 +use_vector_1_0=1 +enable_zvlsseg=0
+    +directed_instr_0=riscv_checked_vector_stream,2
+  gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_process_switch
+  description: Two tasks sharing virtual addresses, ASID reuse, SFENCE and permission faults.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_process_switch_hits: 1
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_process_switch_stream,1
+  gcc_opts: *nanhu_gcc
