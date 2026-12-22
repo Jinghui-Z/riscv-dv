@@ -304,3 +304,41 @@
   gcc_opts: >
     -march=rv64imafdc_zicsr_zifencei
     -mabi=lp64d
+
+# Let the automatic pool include riscv_checked_csr_stream and
+# riscv_process_switch_stream alongside ordinary and vector streams.
+# Explicit directed_instr_N options would replace the whole pool.
+# no_csr_instr only disables CSR selection in the random instruction body.
+- test: nanhu_big_random_privileged_directed
+  description: >
+    Mix 120k base instructions with 960 random streams, including CSR
+    checks and M/S context switches. Spike must complete at least one
+    native check and one process switch. Use M-mode boot without IRQ/NMI.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 1
+  min_process_switch_hits: 1
+  gen_opts: >
+    +instr_cnt=120000
+    +num_of_sub_program=0
+    +boot_mode=m
+    +enable_random_boot_mode=0
+    +enable_interrupt=0
+    +enable_nanhu_nmi_handler=0
+    +enable_floating_point=1
+    +enable_vector_extension=1
+    +use_vector_1_0=1
+    +enable_zvlsseg=0
+    +no_csr_instr=1
+    +no_ebreak=1
+    +no_ecall=1
+    +no_dret=1
+    +no_wfi=1
+    +no_branch_jump=0
+    +enable_random_directed_instr=1
+    +random_directed_instr_ratio=8
+    +enable_random_phys_layout=1
+    +restrict_store_to_data=1
+  gcc_opts: >
+    -march=rv64imafdcv_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zcb_zicond_zimop_zcmop_zicbom_zicbop_zicboz_zknd_zkne_zknh_zksed_zksh_zvbb_zicsr_zifencei
+    -mabi=lp64d
