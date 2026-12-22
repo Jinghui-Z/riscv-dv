@@ -69,3 +69,56 @@
     +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
     +directed_instr_0=riscv_process_switch_stream,1
   gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_ftq_boundary
+  description: Split 32-bit branch at +30 and zero-extension pair at +60 and +64.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_checked_ftq_boundary_stream,2
+  gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_rob_walk
+  description: Alternating DIVU-dependent branches, ALU bursts and a private store marker.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_checked_rob_walk_stream,2
+  gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_vector_commit
+  description: Check scalar VSETVL and VCPOP.M destinations at fixed VL across m1, m2 and m4.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +enable_vector_extension=1 +use_vector_1_0=1 +enable_zvlsseg=0
+    +directed_instr_0=riscv_checked_vector_commit_stream,2
+  gcc_opts: *nanhu_gcc
+
+- test: nanhu_directed_ftq_branches
+  description: Two conditional branches in one aligned block with independent outcome masks.
+  iterations: 1
+  gen_test: riscv_instr_base_test
+  min_checked_hits: 2
+  check_primary_stream: true
+  gen_opts: >-
+    +instr_cnt=1000 +num_of_sub_program=0 +boot_mode=m
+    +no_branch_jump=1 +no_csr_instr=1 +no_ebreak=1 +no_ecall=1 +no_dret=1 +no_wfi=1
+    +restrict_store_to_data=1 +enable_random_phys_layout=1 +enable_floating_point=1
+    +directed_instr_0=riscv_checked_ftq_branches_stream,2
+  gcc_opts: *nanhu_gcc

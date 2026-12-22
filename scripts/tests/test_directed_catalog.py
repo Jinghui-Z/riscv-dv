@@ -54,6 +54,24 @@ class DirectedCatalogTest(unittest.TestCase):
         self.assertIn("riscv_process_switch_stream", actual)
         self.assertIn("riscv_checked_vector_stream", actual)
 
+    def test_fetch_and_commit_cases_run_standalone_and_enter_the_pool(self):
+        pool = catalog_streams(self.entries)
+        by_name = {entry["test"]: entry for entry in self.entries}
+        for scenario in ("ftq_boundary", "ftq_branches", "rob_walk", "vector_commit"):
+            with self.subTest(scenario=scenario):
+                entry = by_name["nanhu_directed_" + scenario]
+                name = "riscv_checked_" + scenario + "_stream"
+                self.assertEqual(directed_name(entry), name)
+                self.assertEqual(pool.count(name), 1)
+                self.assertEqual(entry["min_checked_hits"], 2)
+                self.assertTrue(entry["check_primary_stream"])
+                opts = entry["gen_opts"].split()
+                self.assertIn("+directed_instr_0=" + name + ",2", opts)
+                self.assertIn("+restrict_store_to_data=1", opts)
+                if scenario == "vector_commit":
+                    self.assertIn("+enable_vector_extension=1", opts)
+                    self.assertIn("+use_vector_1_0=1", opts)
+
     def test_closed_or_disabled_selections_never_read_catalog(self):
         for cmd in ("", "+enable_random_directed_instr=0", "+random_directed_instr_ratio=5",
                     ENABLE + " +no_directed_instr=1", ENABLE + " +random_directed_instr=0",

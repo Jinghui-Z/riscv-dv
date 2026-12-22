@@ -9,7 +9,7 @@
 
 前四项提取了 Hypertest 的部分场景，在 SV 中随机化参数、独立计算预期值，并生成
 带比较和失败分支的汇编。它们不链接 Hypertest C 桥接代码，也不需开启
-`+enable_random_hypertest`。表中最后一项复用原有的进程切换自检。
+`+enable_random_hypertest`。进程切换项复用原有自检。新增的 [FTQ 与 ROB 回归流](../src/riscv_checked_commit_instr_lib.sv) 可独立执行。
 
 | 定向测试名 | SV 类 | 随机变化和检查内容 |
 | --- | --- | --- |
@@ -18,8 +18,12 @@
 | `nanhu_directed_csr` | `riscv_checked_csr_stream` | [MSCRATCH 读改写](../src/hypertest/upstream/ai_test_cases/backend/spec/ai_arch_scalar_instruction_cases.c#L634)随机化初值、寄存器掩码和立即数。检查连续 CSRRW/S/C 及立即数形式的旧值、同源同目的寄存器、零掩码行为和原值恢复。 |
 | `nanhu_directed_vector` | `riscv_checked_vector_stream` | [向量掩码和尾部](../src/hypertest/upstream/ai_test_cases/memblock/vector/ai_arch_vector_load_store_visible_cases.c#L1513)固定 m2、tu、mu，随机 SEW 8/16/32/64、VL、非零 VSTART、V0 和数据。比较掩码加载与存储的完整 32 字节结果，检查起始元素之前、掩码关闭和尾部元素保持，检查 V0、VL、VTYPE 和指令完成后 VSTART 清零。 |
 | `nanhu_directed_process_switch` | `riscv_process_switch_stream` | [进程切换](process-switch-corners.md)在随机位置执行固定的 A→B→A 切换，检查同 VA 不同 PA、ASID 复用、定向 SFENCE、W/X 权限异常和上下文恢复。 |
+| `nanhu_directed_ftq_boundary` | `riscv_checked_ftq_boundary_stream` | 在 64 字节对齐的辅助代码中，将 32 位条件分支放在 +30，将 SLLI/SRLI 放在 +60/+64。检查循环次数、路径计数、累加与高位清零。 |
+| `nanhu_directed_ftq_branches` | `riscv_checked_ftq_branches_stream` | 两条分支位于 +8、+16。首条跳转时跳过第二条，64 轮独立方向序列，检查两个路径计数。 |
+| `nanhu_directed_rob_walk` | `riscv_checked_rob_walk_stream` | DIVU 的商奇偶交替，分支后紧跟私有区写入与 12 至 20 条 ALU 操作。检查终值、内存和所有目标寄存器。 |
+| `nanhu_directed_vector_commit` | `riscv_checked_vector_commit_stream` | 固定 VL=4 和同一掩码，依次使用 e32 m1、m2、m4，检查寄存器式 VSETVL 写 x18 和 VCPOP.M 写 x19 的结果。 |
 
-独立用例每例配 1,000 条基础指令，无子程序。前四项各插入两次，进程切换插入
+独立用例每例配 1,000 条基础指令，无子程序。原生自检流各插入两次，进程切换插入
 一次。`+no_branch_jump=1` 和 `+no_csr_instr=1` 控制外围随机指令，场景本身
 仍可包含分支、CSR 操作和自检代码。基础指令数不包含这些指令及初始化、处理程序。
 
@@ -31,6 +35,9 @@ Spike 的目录。[批量脚本](../dv_big_random.sh)会依次运行 preflight �
 
 ```bash
 TESTLIST=yaml/nanhu_directed.yaml TEST=all START_SEED=20261217 ./dv_big_random.sh
+TESTLIST=yaml/nanhu_directed.yaml \
+  TEST=nanhu_directed_ftq_boundary,nanhu_directed_ftq_branches,nanhu_directed_rob_walk,nanhu_directed_vector_commit \
+  START_SEED=20261218 ITERATIONS=2 ./dv_big_random.sh
 TEST=nanhu_big_random_checked ITERATIONS=10 START_SEED=20261217 ./dv_big_random.sh
 ```
 
@@ -80,16 +87,18 @@ run_nanhu_directed --testlist yaml/big_random_feature_matrix.yaml \
   只传类名，独立用例中的开关和密度不会覆盖大随机配置。`iterations: 0`
   的条目不参与抽样。至少保留一个启用项。
 - [生成器](../src/riscv_asm_program_gen.sv)按当次程序的实际配置过滤候选。表中的
-  流仅进入主程序或普通子程序。四种原生自检流需要单 hart RV64、M 模式、
+  流仅进入主程序或普通子程序。原生自检流需要单 hart RV64、M 模式、
   MPRV=0、MSCRATCH、数据页和访存，关闭裸程序、异步 IRQ/NMI 和 PMP 异常注入。
   禁止外部强制投递中断。向量流还需要 Vector 1.0、VLEN=128、ELEN≥64 和
-  MAX_LMUL≥2。关闭普通分支时自动候选不含 redirect。进程切换还要求固定 M
+  MAX_LMUL≥2，向量提交对照流要求 MAX_LMUL≥4。跨块流需要 RV64C 且启用压缩指令，
+  ROB 回退流需要 RV64M。关闭普通分支时自动候选不含 redirect、两个 FTQ 流和 ROB 回退流。
+  进程切换还要求固定 M
   启动和带 S 模式的 Sv39/Sv48。随机 boot 模板只在抽到兼容模式时纳入相应流。
   若禁用数据页或访存、只生成向量指令、开启指令错位或非法指令注入，
   自动抽样时会过滤整张定向表。
 - `nanhu_big_random_checked` 默认 10,000 条基础指令，保留普通分支，总注入密度
   为每千条 8 个流。所有合格候选等权抽样，单例可能未选中某个类，也可能整块被
-  前向分支跳过。`min_checked_hits: 1` 要求至少完成一次前四类中的自检，
+  前向分支跳过。`min_checked_hits: 1` 要求至少完成一次原生自检，
   进程切换和 Hypertest 的命中单独统计。
 - 显式列表维持原有语义。随机模式下 `+directed_instr_0=类名,N` 的 N 是权重，
   仅在指定的列表内抽样。普通模式下 N 是每千条基础指令的插入密度。
@@ -105,7 +114,7 @@ run_nanhu_directed --testlist yaml/big_random_feature_matrix.yaml \
    大随机可查 `Random directed instruction candidates` 和
    `Selected random directed instruction stream`。它们分别表示候选和抽样结果。
 2. 在 `asm_test/` 检查对应的 `.S`、链接后的 `.o`、`.bin` 及启用地址随机化时的
-   `.phys-layout.json`。四种自检流的静态标记为 `# DV_CHECKED:`。
+   `.phys-layout.json`。原生自检流的静态标记为 `# DV_CHECKED:`。
 3. [Spike 检查器](../scripts/checked_stream_validation.py)按 ELF 符号和实际提交 PC
    配对 M 模式的 begin/pass。命中 fail、区间内异常或中断、缺少配对返回、
    程序未正常写入 `tohost=1` 或完成次数低于门槛都会失败。自检失败路径写
@@ -120,6 +129,19 @@ run_nanhu_directed --testlist yaml/big_random_feature_matrix.yaml \
 
 这些结果验证软件可观察行为。判断某次 load 是否真的由特定 store 转发、
 分支是否发生预测失败、后端是否产生 redirect，仍需 RTL monitor、FCOV 或波形证据。
+
+## FTQ 和 ROB 的 RTL 检查
+
+- 用 ELF 的 `*_entry`、`*_split` 和 `*_pair` 核对辅助代码位置。该代码通过
+  `lla` 和 `jalr` 调用，对齐填充位于独立的 `.text.*` 节中。确认实际跨项融合需查看
+  rename 接受的两条指令、完整 FTQ 指针及 commitType。含回绕的指针也应相邻。
+- 双分支用例中检查 FTQ 发出的第二槽提交状态，跟踪相同 PC 的 TAGE 更新请求。
+  首条纠正方向后，第二条可能由后续取指块重新取指。原块内未提交的槽没有有效方向。
+- 对 ROB 回退，分别记录 redirect、isWalk 及有效 walk 槽。分支实际方向变化不能单独证明回退。
+- 向量对照用例中的 `*_config_m*` 和 `*_pop_m*` 可用来匹配每条指令的提交 PC。
+  在有效槽上，预期 `rfwen=1`、`vecwen=0`，wdest 分别为 18 和 19。
+  普通 Spike 只看到指令结果，需另查 DiffTest 接口字段。向量流会恢复 v24、VL、VTYPE、
+  VSTART 和 mstatus。四个流只使用现有的保存帧和私有数据区。
 
 ## 追加一个定向用例
 

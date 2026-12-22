@@ -2211,6 +2211,8 @@ class riscv_asm_program_gen extends uvm_object;
         "riscv_process_switch_stream",
         "riscv_checked_forwarding_stream", "riscv_checked_redirect_stream",
         "riscv_checked_csr_stream", "riscv_checked_vector_stream",
+        "riscv_checked_ftq_boundary_stream", "riscv_checked_rob_walk_stream",
+        "riscv_checked_vector_commit_stream", "riscv_checked_ftq_branches_stream",
         "riscv_hypertest_sv48_canonical_stream",
         "riscv_hypertest_sv48_canonical_x_deny_stream"})) begin
       `uvm_fatal(`gfn, $sformatf(
