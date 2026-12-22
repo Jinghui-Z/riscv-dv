@@ -31,6 +31,10 @@ class riscv_process_switch_stream extends riscv_directed_instr_stream;
   localparam int ASID_B = 400;
   localparam int ASID_ZERO = 408;
   localparam int EXPECT_CONTINUATION = 416;
+`ifdef RISCV_DV_PROCESS_SWITCH_PMPADDR0
+  localparam int SAVED_PMPADDR0 = 424;
+  localparam int SAVED_PMPCFG0 = 432;
+`endif
   localparam int STORE_OFFSET = 20;
   localparam int ECALL_OFFSET = 84;
 
@@ -299,6 +303,16 @@ class riscv_process_switch_stream extends riscv_directed_instr_stream;
     emit("csrw mideleg, zero");
     emit({"lla x5, ", sym("handler")});
     emit("csrw mtvec, x5");
+`ifdef RISCV_DV_PROCESS_SWITCH_PMPADDR0
+    // Grant RWX only for this stream's RAM window. CSRRSI sets entry 0's
+    // NAPOT/RWX bits without changing entries 1..7. The full SFENCE.VMA
+    // after the ASID probe synchronizes PMP before the first S-mode fetch.
+    emit($sformatf("li x5, 0x%0x", `RISCV_DV_PROCESS_SWITCH_PMPADDR0));
+    emit("csrrw x6, pmpaddr0, x5");
+    emit($sformatf("sd x6, %0d(x31)", SAVED_PMPADDR0));
+    emit("csrrsi x6, pmpcfg0, 31");
+    emit($sformatf("sd x6, %0d(x31)", SAVED_PMPCFG0));
+`endif
     build_root("a");
     build_root("b");
     init_context("a", 'h1000);
@@ -433,6 +447,13 @@ class riscv_process_switch_stream extends riscv_directed_instr_stream;
     emit(".word 0x0005006b # nonzero LinkNan XSTrap on failure");
     emit({"j ", sym("fail")});
     emit({sym("restore"), ":"});
+`ifdef RISCV_DV_PROCESS_SWITCH_PMPADDR0
+    // Restore PMP before the full SFENCE.VMA following the saved SATP write.
+    emit($sformatf("ld x5, %0d(x31)", SAVED_PMPADDR0));
+    emit("csrw pmpaddr0, x5");
+    emit($sformatf("ld x5, %0d(x31)", SAVED_PMPCFG0));
+    emit("csrw pmpcfg0, x5");
+`endif
     foreach (csrs[i]) begin
       if (i == 0) continue;
       emit($sformatf("ld x5, %0d(x31)", 256 + i * 8));

@@ -53,6 +53,23 @@
 - 模板保留普通随机分支的版本可能跳过某些完整注入；runner 按真实提交
   PC 记录完成次数，不能把生成了场景当作已执行。
 
+### LinkNan 的 PMP 初始化
+
+LinkNan 复位后所有 PMP 表项都处于 OFF 状态，S 模式取指、访存和页表遍历
+需要显式授权。本机独立 Spike 默认允许全地址访问，单独跑 Spike 可能漏掉
+这个问题。NanHu V5.1 的进程切换流在 M 模式保存 `pmpaddr0` 和 `pmpcfg0`，
+将 PMP0 配置成覆盖 `[0x80000000, 0x88000000)` 的 NAPOT RWX 区域
+（`pmpaddr0=0x20ffffff`，`pmpcfg0[4:0]=0x1f`）。物理窗口来自
+[`scripts/link.ld`](../scripts/link.ld)，覆盖任务代码、数据和页表。
+任务的写权限、执行权限仍由 PTE 限制，原有两类页故障检查保持启用。
+
+首次进入 S 模式前和恢复外围 PMP、SATP 后均执行全范围 `sfence.vma`。
+运行时要求 PMP0 可写，且上一阶段没有锁定 PMP0 或锁定使用它作下界的 TOR 表项。
+显式定向和大随机抽中的进程切换共用此逻辑。没有进程切换的程序不增加
+这些 CSR 写入，目标的通用 PMP 随机生成及异常注入仍保持关闭。
+
+### 指令流选择
+
 | 参数 | 含义 |
 | --- | --- |
 | `+directed_instr_0=riscv_process_switch_stream,N` | 普通模式的 N 是每千条基础指令的密度，随机模式显式候选的 N 是权重 |
@@ -118,6 +135,22 @@ LinkNan 的 XSTrap 结束字。
 GNU/Spike 用来验证用例路径和自检；DUT 的 TLB/PTW/IFU、精确异常和上下文
 实现是否正确还应将同一 `.bin` 送入 RTL+Difftest。裸 bin 入口/加载地址为
 `0x80000000`，不要从文件后缀推断加载地址。
+
+验证 LinkNan PMP 初始化时，可在仓库根目录重放下面两组 Sv48 用例。
+脚本包含 preflight、生成、编译和 Spike 预检。
+
+```bash
+TESTLIST=yaml/nanhu_directed.yaml TEST=nanhu_directed_process_switch \
+  ITERATIONS=1 START_SEED=20261217 ./dv_big_random.sh
+TEST=nanhu_big_random_checked ITERATIONS=6 START_SEED=20261218 ./dv_big_random.sh
+```
+
+第一组检查 `nanhu_directed_process_switch_0`，第二组检查
+`nanhu_big_random_checked_1`（实际 seed 20261224）。两者分别完成 1 次和
+5 次进程切换注入。每次注入均应在 Spike 提交日志中看到 PMP0 授权、
+预期的 store 和 instruction page fault 以及 PMP0 恢复。用同一份新生成的
+BIN 跑 LinkNan 时，核对 Core 0 在正常出口打印 `HIT GOOD TRAP`，
+并确认出现 `DIFFTEST WORKLOAD DONE`。
 
 以下是 2026-11-24 至 11-26 的历史验证记录，早于自动入池及地址随机化改动
 （均执行完整

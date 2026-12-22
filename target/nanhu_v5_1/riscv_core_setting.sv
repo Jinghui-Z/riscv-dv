@@ -77,9 +77,14 @@ riscv_instr_group_t supported_isa[$] = {
 mtvec_mode_t supported_interrupt_mode[$] = {DIRECT, VECTORED};
 int max_interrupt_vector_num = 16;
 
-// PMP/ePMP are not marked as supported in the V5.1 workbook.
+// Keep generic PMP/ePMP generation disabled as in the V5.1 workbook.
 bit support_pmp = 0;
 bit support_epmp = 0;
+
+// LinkNan resets PMP entries to OFF. The M-mode process-switch scheduler
+// needs S-mode access to the DV image (including the page tables).
+// NAPOT [0x80000000, 0x88000000), matching the RAM window in scripts/link.ld.
+`define RISCV_DV_PROCESS_SWITCH_PMPADDR0 32'h20ff_ffff
 
 bit support_debug_mode = 1;
 bit support_umode_trap = 0;
